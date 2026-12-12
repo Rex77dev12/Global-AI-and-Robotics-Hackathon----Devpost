@@ -1,0 +1,387 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.16}
+\usepackage[hidelinks]{hyperref}
+
+% Text the team must replace before submitting is printed in red.
+\newcommand{\FILL}[1]{\textcolor{red}{[#1]}}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+
+\begin{document}
+
+\title{LANTERN: An Uncertainty-First Search Assistant for Finding a Missing Child Across a Fragmented City Camera Network}
+
+\author{
+\IEEEauthorblockN{\FILL{Member 1 full name} (Team Leader), \FILL{Member 2 full name}, \FILL{Member 3 full name}, \FILL{Member 4 full name}}
+\IEEEauthorblockA{\FILL{Department, University, City, Country} \quad \FILL{Team Leader email}\\[2pt]
+Team ID: \FILL{TEAM ID} \quad Team name: \FILL{TEAM NAME}\\[2pt]
+Global AI \& Robotics Hackathon 2026 \textbullet{} Domain 1 (AI/ML) \textbullet{} Problem ``Last Seen''}
+}
+
+\maketitle
+
+\begin{abstract}
+A child is missing in a large city. Responders hold one frame from one camera, do not know the true time of that frame, and must search thousands of cameras that belong to many owners. We argue that this is first a search-planning problem under uncertainty and only second a recognition problem. LANTERN keeps a probability map of where the child could be on the street network, under several stated hypotheses (lost on foot, walking with an adult, in a vehicle). It updates the map with matches and, just as importantly, with \emph{negative evidence}: footage that was checked and did not show the child. Footage that was never checked is treated as unknown, not as absent. Camera clock errors and the time of the first frame are modelled as unknowns that the system estimates from scene cues and from events seen by more than one camera. Matching runs on edge agents at each camera owner, so raw video never leaves the owner and only short candidate crops are sent. A planner ranks the next actions, such as which owner to ask for which footage, by expected gain per minute, and asks owners to preserve footage that is about to be overwritten. People make every decision. We write down eleven assumptions, the convenient ones we refuse, and how the system fails safely. We give six worked calculations, a test plan with falsifiable expected results, and a first simulation on synthetic data. Under our stated estimates a single ``match'' is right only about 6 times in 10{,}000. In our simulation of a made-up city, the planner found the child in 66\% of runs against 43\% for asking every owner in random order, and with one reviewer the gap over a nearest-cameras-first search grew to 36.5 points; two of our predictions were not supported. These are simulation results, not field measurements.
+\end{abstract}
+
+\begin{IEEEkeywords}
+missing child search, Bayesian search theory, person re-identification, cross-modality re-identification, edge AI, federated video analytics, negative evidence, human-in-the-loop, privacy by design
+\end{IEEEkeywords}
+
+%===================================================================
+\section{Introduction}
+%===================================================================
+The brief gives one confirmed frame, one camera, an unknown time of day, and thousands of cameras with many owners. It asks for a system that helps responders find the child and decide where to look next. A tempting answer is a recognition pipeline: detect every person in every stream, compare each one with the child, and alert on the best match. We think that answer fails in a real city for four reasons, each of which we quantify later.
+
+\emph{First, the search area grows quickly.} A walking child can be anywhere in about 41\,km$^2$ after one hour, and a child in a car can be anywhere in about 2{,}800\,km$^2$ (Section~\ref{sec:calcA}). No team can watch all of that.
+
+\emph{Second, matches are mostly wrong.} With hundreds of thousands of person tracks and only one true target, even a good matcher produces far more false alerts than true ones (Section~\ref{sec:calcB}). A match only means something once it is combined with where and when the child could be.
+
+\emph{Third, access to video is partial, slow and time-limited.} Each owner gives footage at a different speed, some never do, and many recorders overwrite old footage. Footage that is overwritten before anyone asks for it is lost for good.
+
+\emph{Fourth, the conditions change.} The search may start at night, when many cameras switch to grayscale infrared and clothing colour disappears; the child may be given different clothes; the first frame's timestamp may be wrong.
+
+We therefore treat finding the child as a \emph{search} problem in the sense of classical search theory \cite{koopman1980,stone1975}: keep a probability of where the target is, spend scarce effort where the expected gain is highest, and update the probability with every look, including the looks that found nothing. Recognition models are one sensor inside that loop. This framing helped locate the wreckage of Air France flight AF447 after earlier searches failed \cite{stone2014af447}; we adapt it to a city, to video, and to many data owners.
+
+\textbf{Contributions.} (1) An explicit register of assumptions, with the convenient ones we refuse (Table~\ref{tab:assumptions}). (2) A probability-of-presence map on the street graph with several motion hypotheses, updated with positive and negative evidence, with the rule that unchecked footage is unknown, not absent. (3) Camera clock offsets and the time of the first frame modelled as estimated unknowns. (4) A federated, edge-first design in which owners keep their video and send only candidate crops. (5) A planner that ranks footage requests and field actions by expected gain per minute and protects footage from being overwritten. (6) Safeguards against misuse of a child-finding tool as a general tracking tool. (7) A test plan with falsifiable expected results.
+
+\subsection{Assumptions and how we defend them}
+The brief says weak or convenient assumptions will be penalised. Table~\ref{tab:assumptions} lists ours. For each we say why we hold it and what the system does if it is wrong. Below the table we list the convenient assumptions we deliberately do \emph{not} make.
+
+\begin{table*}[t]
+\centering
+\caption{Assumption register. ``If wrong'' says how LANTERN behaves when the assumption does not hold.}
+\label{tab:assumptions}
+\small
+\begin{tabular}{@{}L{0.6cm}L{4.7cm}L{5.9cm}L{5.3cm}@{}}
+\toprule
+\# & Assumption & Why we hold it & If wrong \\
+\midrule
+A1 & The child is between about 3 and 12 years old. & The brief says ``child''. Under 3 rarely travel far alone; over 12 behave more like adults, which standard re-identification models already target \cite{ye2022reid}. & Motion priors and the height range are case inputs; an older child uses adult priors. \\
+A2 & The cause is unknown: lost, taken by a family member, taken by a stranger, or ran away. & In U.S. national estimates, runaway and benign episodes are far more common than stereotypical kidnappings (an estimated 115 of the latter in 1999) \cite{sedlak2002nismart}. These numbers are from one country and year, so we use them only to argue against assuming abduction, not as priors. & All hypotheses stay live, with weights set and changed by the investigator, shown on screen. \\
+A3 & The first frame's timestamp is not trusted until checked. & Recorder clocks drift and are often set to the wrong time zone or daylight-saving rule; nothing in the brief says the clock is right. & The time is a probability distribution (Sec.~\ref{sec:time}); if it is uncertain, the search window widens. \\
+A4 & Only some cameras can be used, owners respond at different speeds, and footage is overwritten after a retention period. & Thousands of cameras with many owners means many contracts, laws and recorder types. & The planner works with whatever arrives; preservation requests go first (Sec.~\ref{sec:planner}). \\
+A5 & After dark many cameras record grayscale infrared, so colour cues are unreliable. & RGB-to-infrared matching is a known, hard, separate problem \cite{wu2017rgbir}. & Cue weights depend on the image mode; colour is switched off for IR frames. \\
+A6 & Clothing may change. & Clothing-change re-identification exists as a research problem because ordinary models fail on it \cite{yang2021prcc,qian2020ltcc}. & Over long gaps the system relies on height, build, gait, shoes, bags and companions. \\
+A7 & Faces will usually be too small or hidden, and face matching on children is less reliable. & Identification needs about 250\,px/m on the target \cite{iec62676}; NIST found higher false-positive rates for children and the elderly \cite{grother2019nist8280}. & A face match is never the only evidence for a lead. \\
+A8 & The system runs only inside an opened case with legal authority. & Real-time biometric search in public spaces is restricted in many places; e.g., the EU AI Act allows it for missing persons only with prior authorisation, or within 24\,h in urgent cases \cite{euaiact2024}. & No case, no query. Rules per jurisdiction are configuration, not code. \\
+A9 & People make every decision that affects a person. & False leads are common (Sec.~\ref{sec:calcB}) and acting on one has real costs. & The system ranks and explains; it never declares the child found. \\
+A10 & There is no central GPU farm, and owner devices may be weak. & Owners range from a transit authority to a corner shop. & Edge agents process archived footage in the background; weak sites export clips instead. \\
+A11 & A street graph exists, and registered cameras have approximate positions and view directions. & OpenStreetMap-style maps exist for most cities \cite{haklay2008osm}; registration is part of joining the network. & Unregistered cameras (e.g., public uploads) get wide, uncertain coverage areas. \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\textbf{Convenient assumptions we refuse:} all camera clocks are synchronised; all cameras are accessible in real time; the child wears the same clothes; the face is visible; the search happens in daylight; one cause explains the case; one model works equally well day and night; no match means the child was not there; and the person reporting the child missing is always the person with the right to know where the child is (Sec.~\ref{sec:safeguards}).
+
+%===================================================================
+\section{Literature Review / Related Work}
+%===================================================================
+\textbf{Search theory.} Koopman's wartime work \cite{koopman1980} and Stone's theory of optimal search \cite{stone1975} model a search as a probability map plus a detection function that says how likely a look is to find the target if it is there. Unsuccessful looks lower the probability in the searched area and raise it elsewhere. Stone et al. used this, including the negative results of earlier searches, to locate AF447 \cite{stone2014af447}. Land search and rescue uses statistics of how far lost people travel by category, including children by age \cite{koester2008}. That data is mostly from wilderness settings, so we use the method, not the distances.
+
+\textbf{Person re-identification (re-ID).} Re-ID matches people across cameras; Ye et al. survey deep methods and their open problems \cite{ye2022reid}. Benchmarks such as Market-1501 \cite{zheng2015market} are daytime street or campus scenes made up mostly of adults. SYSU-MM01 introduced RGB-to-infrared matching \cite{wu2017rgbir}. PRCC and LTCC study clothing changes \cite{yang2021prcc,qian2020ltcc}. Gait recognition, such as GaitSet \cite{chao2019gaitset}, uses walking style and needs a sequence of frames. Text-based person search \cite{li2017cuhkpedes} and vision--language models such as CLIP \cite{radford2021clip} allow search from a spoken description (``pink backpack, yellow boots''), which matters because a caregiver's description often arrives before a good photo.
+
+\textbf{Tracking and multi-camera data.} ByteTrack \cite{zhang2022bytetrack} links detections into tracks within one camera. Multi-camera tracking needs data with the same person across views; the MTA dataset provides this from a video-game engine \cite{kohl2020mta}. The DukeMTMC dataset was withdrawn over privacy concerns, and Peng et al. show that derived copies kept being used afterwards \cite{peng2021stewardship}. We take this as a warning for how we would collect child data.
+
+\textbf{Low light, time and place from images.} ExDark is a benchmark for objects in low light \cite{loh2019exdark}. Shadows and the sun's position can constrain a camera's location and the time an image was taken \cite{junejo2008shadow,lalonde2010sun}; we use this to check a frame's timestamp.
+
+\textbf{Faces, image quality and uncertainty.} NISTIR~8280 reports that face recognition false-positive rates vary with demographics and are higher for children and the elderly \cite{grother2019nist8280}. IEC 62676-4 sets pixel-density levels for detection, observation, recognition and identification \cite{iec62676}. Modern neural networks are often over-confident; temperature scaling helps \cite{guo2017calibration}, and conformal prediction gives sets with coverage guarantees \cite{angelopoulos2021conformal}.
+
+\textbf{Choosing where to look.} When the value of a set of looks has diminishing returns (submodularity), greedy selection is within a factor $(1-1/e)$ of the best possible for a fixed number of looks \cite{nemhauser1978submodular}.
+
+\textbf{Law and urgency.} The EU AI Act names the targeted search for missing persons as one of the narrow exceptions for real-time remote biometric identification, with prior authorisation \cite{euaiact2024}. A Washington State study of missing-child homicides found that most abducted children who were murdered were dead within three hours \cite{brown2006wa}; such cases are rare, but they explain why the first hours decide the design.
+
+\textbf{Gap.} Most work above improves recognition on curated, fully available data. We found little that treats slow, partial, multi-owner access, untrusted clocks, footage expiry and negative evidence as first-class parts of the problem. That is where LANTERN puts its effort.
+
+%===================================================================
+\section{Proposed Methodology}
+%===================================================================
+\subsection{System overview}
+Fig.~\ref{fig:arch} shows the parts. \emph{Responders} work in a case console. The \emph{case core} holds the probability map, the planner and an evidence ledger, behind an authorisation and audit service. A \emph{federation gateway} sends case-scoped queries to \emph{edge agents} at camera owners and receives only candidate crops and metadata. Owners come in three tiers that differ in speed: Tier~1 (city and transport cameras with an interface, minutes), Tier~2 (businesses that export clips on request, hours), Tier~3 (public uploads after an appeal, unknown and unverified). \emph{Field teams} report what they checked, which also counts as evidence.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+  font=\footnotesize,
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=0.9cm, inner sep=3pt, fill=white},
+  grp/.style={draw, dashed, rounded corners=3pt, inner sep=5pt},
+  arr/.style={-{Stealth[length=2mm]}, thick},
+  darr/.style={{Stealth[length=2mm]}-{Stealth[length=2mm]}, thick}]
+\node[box, minimum width=2.6cm] (console) {Case console\\(responders decide)};
+\node[box, right=1.0cm of console, minimum width=2.3cm] (map) {Probability map\\(street graph,\\hypotheses)};
+\node[box, right=0.35cm of map, minimum width=2.1cm] (plan) {Planner\\(next actions)};
+\node[box, right=0.35cm of plan, minimum width=2.1cm] (ledger) {Evidence ledger\\(hits, misses,\\unknowns)};
+\node[box, above=0.45cm of plan, minimum width=7.2cm] (auth) {Authorisation \& audit (case ID, scope, expiry, two-person rule)};
+\begin{scope}[on background layer]
+\node[grp, fit=(map)(plan)(ledger)(auth), label={[font=\footnotesize\bfseries]above left:Case core}] (core) {};
+\end{scope}
+\node[box, right=1.0cm of ledger, minimum width=2.4cm] (gw) {Federation gateway\\(case-scoped queries;\\crops only)};
+\node[box, below=1.3cm of map, minimum width=2.4cm] (t1) {Tier 1 edge agent\\city / transport\\(minutes)};
+\node[box, right=0.35cm of t1, minimum width=2.4cm] (t2) {Tier 2 edge agent\\businesses\\(hours)};
+\node[box, right=0.35cm of t2, minimum width=2.4cm] (t3) {Tier 3 intake\\public uploads\\(unverified)};
+\node[box, left=1.0cm of t1, minimum width=2.6cm] (field) {Field teams\\(checked areas)};
+\draw[darr] (console) -- (map);
+\draw[darr] (ledger) -- (gw);
+\draw[arr] (gw.south) |- ++(0,-0.6) -| (t3.north);
+\draw[arr] (gw.south) |- ++(0,-0.6) -| (t2.north);
+\draw[arr] (gw.south) |- ++(0,-0.6) -| (t1.north);
+\draw[arr] (field) -- (console);
+\node[align=left, font=\scriptsize, below=0.15cm of t2] {Raw video stays with each owner. Agents return candidate crops, time, camera, quality, and ``checked / not checked''.};
+\end{tikzpicture}
+\caption{LANTERN architecture. The case core never receives raw video; it receives candidate crops and, just as important, reports of what was checked.}
+\label{fig:arch}
+\end{figure*}
+
+The loop runs every few minutes: (i) propagate the map forward in time, (ii) apply new evidence, (iii) rank next actions, (iv) responders approve actions, (v) actions return evidence. Sections \ref{sec:intake}--\ref{sec:failsafe} describe the parts in order.
+
+\subsection{Stage 0: case intake and authorisation}\label{sec:intake}
+A case opens only with a police case number, a named lead investigator and the legal basis for the jurisdiction (A8). The case has a scope: an area, a time window and an expiry (for example 24\,h, renewable). Widening the scope or adding a new person of interest needs a second approver. The caregiver's description is entered as structured fields (height range, clothing, shoes, bags, distinctive items) and as free text for text-based search \cite{li2017cuhkpedes,radford2021clip}. The investigator sets starting weights for the hypotheses (A2) and records why.
+
+\subsection{Stage 1: anchoring the last sighting in time}\label{sec:time}
+Let $T_0$ be the true time of the last-seen frame from camera $c$, $s$ its stamped time and $\delta_c$ that camera's clock offset. We estimate
+\begin{equation}
+p(T_0 \mid s, z) \;\propto\; p(T_0)\, \int p(s \mid T_0, \delta_c)\, p(\delta_c)\, d\delta_c \;\, p(z \mid T_0),
+\label{eq:time}
+\end{equation}
+where $z$ are scene cues: whether the camera is in infrared mode, sky brightness, and the direction and length of shadows, which constrain the sun's position and therefore the time for a known place and date \cite{junejo2008shadow,lalonde2010sun}. The prior $p(\delta_c)$ is narrow for a Tier~1 camera synchronised to a time server and wide for an unknown recorder. Offsets of other cameras are estimated in the same way, and also from \emph{co-observed events}: the same bus or large vehicle passing two cameras with a known travel time between them gives a constraint on the difference of their offsets. The output is not one time but a distribution, and every later step uses it.
+
+A worked case shows why this matters. If a recorder is set 12 hours off, a frame stamped 08:00 may have been taken at 20:00. An infrared, grayscale frame with street lights on is strong evidence for night and moves $T_0$ by 12 hours, which changes which footage is requested and which model runs on it.
+
+\subsection{Stage 2: probability-of-presence map}\label{sec:map}
+We represent the city as a street graph $G=(V,E)$ from map data \cite{haklay2008osm}, with nodes every few tens of metres. For each hypothesis $h$ (lost on foot, walking with an adult, in a vehicle, staying put indoors) we keep a map $p_t^h(v)$ and a weight $\pi_h$. Moving forward by $\Delta$ uses a hypothesis-specific transition kernel $K_h$:
+\begin{equation}
+p_{t+\Delta}(v) = \sum_h \pi_h \sum_{u \in V} p_t^h(u)\, K_h(u \!\to\! v;\Delta).
+\label{eq:prop}
+\end{equation}
+$K_h$ spreads probability along streets at that hypothesis's speed, with a chance of stopping; the vehicle kernel uses roads only and spreads along major roads fastest. Indoor places (malls, stations) are nodes that can hold probability without being visible to street cameras. The starting map is the camera's view area, spread over the uncertainty in $T_0$.
+
+\subsection{Stage 3: evidence from cameras}\label{sec:evidence}
+\textbf{Detection probability of a look.} For camera $c$ covering node $v$, we model how likely the camera is to show and the system to flag the child if the child was there:
+\begin{equation}
+d_c(v) = d_{\max}\; f\!\big(\rho_c(v)\big)\; g(\text{light}, \text{mode})\; (1-o_c),
+\label{eq:det}
+\end{equation}
+where $\rho_c(v)=W_{px}/(2\,r\tan(\theta/2))$ is the pixel density in px/m at distance $r$ for a sensor $W_{px}$ pixels wide with horizontal field of view $\theta$, $f$ rises from 0 below the detection level of 25\,px/m towards 1 near recognition levels \cite{iec62676}, $g$ lowers detection in poor light or IR mode, $o_c$ is the share of the view usually blocked (crowds, parked vans), and $d_{\max}<1$ caps over-confidence. Every factor comes from measurement (Section~\ref{sec:setup}), not from a vendor sheet.
+
+\textbf{Matching.} The edge agent detects and tracks people \cite{zhang2022bytetrack} and compares each track of child height with the case description using several cues, each with a reliability that depends on conditions: colour of clothing (only in RGB, A5), shape and texture of clothing and bags, estimated height from camera geometry, shoes, gait when enough frames exist \cite{chao2019gaitset}, cross-modality features for IR frames \cite{wu2017rgbir}, clothing-change-robust features for long gaps \cite{yang2021prcc,qian2020ltcc}, and companion context (alone, holding an adult's hand). The fused score $x$ is turned into a \emph{likelihood ratio} $\Lambda(x)=P(x\mid\text{child})/P(x\mid\text{not child})$ using calibration data split by condition (day RGB, night IR, low pixel density) \cite{guo2017calibration}.
+
+\textbf{Positive evidence.} A single score is weak because of the base rate. If camera $c$ produced $N_c$ child-height tracks in the window, the prior that a given track is the child is about $\pi_c = p(v_c)\,d_c(v_c)/N_c$, and the posterior is
+\begin{equation}
+P(\text{child}\mid x) = \frac{\pi_c\,\Lambda(x)}{\pi_c\,\Lambda(x) + 1-\pi_c}.
+\label{eq:pos}
+\end{equation}
+The same score is therefore strong where the map says the child is likely and weak where it says the child is unlikely. Leads are ranked by this posterior, not by raw similarity.
+
+\textbf{Negative evidence.} When an edge agent confirms that camera $c$'s footage for window $W$ was fully processed and nothing passed review, the map is updated for every node $v$ the camera covers:
+\begin{equation}
+p'(v) \propto \begin{cases} p(v)\,\big(1-d_c(v)\big) & v \in A_c,\\ p(v) & \text{otherwise.} \end{cases}
+\label{eq:neg}
+\end{equation}
+This is the search-theory update \cite{stone1975}. Its partner rule is the most important rule in LANTERN: \emph{if footage is missing, partly processed, or from a camera that was offline, no update is made.} Unknown is not absent. Field teams' reports of areas they checked use the same update with their own detection probability.
+
+\subsection{Stage 4: planning the next actions}\label{sec:planner}
+Possible actions $a$ include: ask owner $o$ for camera $c$'s footage over window $W$; ask an owner to \emph{preserve} footage (a cheap request that stops it being overwritten); send a field team to check an area; and suggest a public appeal for an area, which only the authorities decide. Each action has an expected gain $G(a)=\sum_v p(v)\,d_a(v)$, a cost $C(a)$ in minutes (owner response time plus reviewer time), and an expiry time $e(a)$ after which the footage no longer exists. We choose the order that maximises
+\begin{equation}
+\sum_{k} G(a_k)\;\mathbf{1}\!\left[\textstyle\sum_{j\le k} C(a_j) \le e(a_k)\right],
+\label{eq:plan}
+\end{equation}
+i.e., the probability mass we can still check before it disappears. We use a greedy rule, highest $G/C$ first, with any action whose footage would expire before its turn moved forward. For a fixed number of looks of equal cost the coverage objective has diminishing returns, and greedy selection is within $(1-1/e)$ of optimal \cite{nemhauser1978submodular}; with unequal costs and expiry we use it as a heuristic and test it in simulation. In the first minutes, before any footage arrives, the best actions are usually preservation requests to every owner inside the reachable area, because they cost almost nothing and prevent permanent loss.
+
+\subsection{Stage 5: human review and leads}\label{sec:review}
+A lead card shows the crop, camera, time with its uncertainty band, which cues matched and which did not, the image mode (RGB or IR), and the posterior from \eqref{eq:pos} as a range, not a single number. Reviewers see leads in order of posterior, and the queue size is set to the team's capacity, so the system never shows more than people can read. One reviewer can send a field team to check a lead, which is cheap and reversible. Escalation, such as broadcasting a vehicle, needs two reviewers and the lead investigator. When a lead is rejected, that rejection is evidence and goes into the ledger. No single lead can take more than a set share of the map's probability, so a wrong lead cannot make the system stop looking elsewhere (tunnel vision).
+
+\subsection{Failure modes and safe behaviour}\label{sec:failsafe}
+Table~\ref{tab:failsafe} lists what can go wrong and what the system does. The principle is that every failure makes the system \emph{less certain}, never more certain.
+
+\begin{table}[t]
+\centering
+\caption{Failure modes and safe behaviour}
+\label{tab:failsafe}
+\footnotesize
+\begin{tabular}{@{}L{2.6cm}L{5.3cm}@{}}
+\toprule
+Failure & What LANTERN does \\
+\midrule
+Camera offline or footage missing & No negative update; area stays uncertain and is shown as ``not checked''. \\
+Clock offset unknown & Widen that camera's time window by the offset uncertainty. \\
+Night or IR footage & Switch off colour cues; use IR-calibrated likelihoods; lower $d_c$. \\
+Model unsure or out of its calibration range & Mark the lead ``low reliability''; never use it for a negative update. \\
+Gateway or network down & Edge agents queue results; the console shows how old the data is. \\
+False lead & Rejection recorded; cap on per-lead probability prevents tunnel vision. \\
+Clothing changed & Long-gap matching relies on clothing-independent cues. \\
+Owner refuses or is slow & Planner reroutes to other cameras and field teams. \\
+Child found or case closed & Search templates, crops and the map are deleted; the audit log is kept. \\
+Misuse attempt & Blocked without case scope; logged; second approver alerted. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Safeguards against misuse}\label{sec:safeguards}
+A tool that can find a child in a city can also find a person who does not want to be found. We design against that. (i) \emph{Case-bound}: no case, no query; every query carries the case ID, scope and expiry. (ii) \emph{No standing database}: templates of the child exist only for the case and are deleted at closure. (iii) \emph{Other people}: the system does not search for any other person by default. Following a companion adult or vehicle needs a recorded reason and a second approver. (iv) \emph{Custody check}: a ``missing'' child may be with a parent who fled abuse. Before any companion is followed, the investigator must record that custody and protection orders were checked. (v) \emph{Data minimisation}: owners keep raw video; only crops of child-height candidates leave, encrypted. (vi) \emph{Audit and oversight}: every query and view is logged for an independent reviewer. (vii) \emph{Bias}: error rates are measured and reported separately by condition and, where consented data allow, by skin tone and age, because demographic differences are documented for faces \cite{grother2019nist8280}.
+
+\subsection{Edge processing}
+Each Tier~1 or Tier~2 owner runs an edge agent on site or on a small device. It reads archived footage faster than real time, runs detection, tracking and embedding, keeps only child-height tracks, and returns the top candidates per window with a ``checked'' report. Owners that cannot host an agent export clips through the gateway, which runs the same agent in an isolated case workspace and deletes the clips at closure. This keeps bandwidth small (Section~\ref{sec:calcD}) and lets owners join without handing over their whole archive.
+
+%===================================================================
+\section{Experimental Setup}\label{sec:setup}
+%===================================================================
+Apart from one simulation on synthetic data (Section~\ref{sec:simrun}), nothing has been built, so most of this section describes how we would test LANTERN. Table~\ref{tab:params} lists the values used in our calculations and simulation; each is cited or marked as an estimate (E) to be replaced by measurement.
+
+\begin{table}[t]
+\centering
+\caption{Parameters used in Section V (E = our estimate, to be measured)}
+\label{tab:params}
+\footnotesize
+\begin{tabular}{@{}L{4.2cm}L{2.3cm}L{0.75cm}@{}}
+\toprule
+Parameter & Value & Src. \\
+\midrule
+Walking child, average progress incl. stops & 1.0\,m/s & E \\
+Vehicle, average urban speed incl. signals & 30\,km/h & E \\
+Cameras with footage in first 2\,h & 500 & E \\
+Person tracks per camera-hour (busy street) & 300 & E \\
+Matcher recall at operating point & 0.90 & E \\
+False-positive rate per track at that recall & 0.5\% & E \\
+Reviewer time per candidate & 15\,s & E \\
+Reviewers on shift & 4 & E \\
+Sensor width / horizontal field of view & 1920\,px / 90$^\circ$ & E \\
+Child standing height & 1.2\,m & E \\
+Detection / recognition / identification & 25 / 125 / 250\,px/m & \cite{iec62676} \\
+Cameras in federation & 2000 & E \\
+One 1080p video stream & 4\,Mbit/s & E \\
+Share of tracks sent up by edge & 0.5\% & E \\
+Size of one crop with metadata & 50\,kB & E \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Component tests on public data}
+\textbf{Re-ID by condition.} Daytime RGB on Market-1501 \cite{zheng2015market}; RGB-to-infrared on SYSU-MM01 \cite{wu2017rgbir}; clothing change on PRCC and LTCC \cite{yang2021prcc,qian2020ltcc}; low-light detection on ExDark \cite{loh2019exdark}. Beyond the usual Rank-1 and mAP, the main metric is \emph{false positives per camera-hour at 90\% recall}, reported separately by condition and by pixel density band, because that number drives reviewer load. Calibration is measured with expected calibration error before and after temperature scaling \cite{guo2017calibration}, and conformal sets are checked for their stated coverage \cite{angelopoulos2021conformal}.
+
+\textbf{The child gap.} These benchmarks are mostly adults, so they give an optimistic bound. We would measure the gap with a staged, consented dataset: families who agree in writing, children supervised at all times, recorded walking routes past donated cameras by day and by night, with clothing changes, under approval from an ethics board. Given the history of withdrawn surveillance datasets \cite{peng2021stewardship}, the data would be access-controlled, never published as raw video, and deleted on a fixed date. Until this exists, every child-specific number is an estimate.
+
+\textbf{Time anchoring.} Take frames with known true times, shift their stamps by random offsets including $\pm 12$\,h, and measure how often \eqref{eq:time} puts the true time inside its 90\% interval.
+
+\subsection{Simulation we ran on synthetic data}\label{sec:simrun}
+To test the design choices before any real data exists, we wrote a small simulator (plain Python and NumPy, in our repository, fixed random seeds). Everything in it is made up: a 6.4\,km square city of 100\,m cells with a main road every 800\,m; 500 cameras, 40\% of them on main roads, each seeing its own cell; 20\% of cameras live-connected (Tier~1, footage in 5\,min) and 80\% export-on-request (Tier~2, a median of about 55\,min to arrive). The child vanishes at minute 0, the search starts at minute 30 and runs for 150 minutes. The true path is drawn from one of four stories with weights 0.40/0.25/0.15/0.20 (lost on foot at 1.0\,m/s, walking with an adult to a point 1--4\,km away, taken in a car at 30\,km/h, or gone indoors after 2--15\,min). The map uses 3{,}000 sampled paths from the same family with jittered speeds; this flatters every map-based policy, since real movement will fit the model less well. A camera that the child passes flags her with probability (visibility $\times$ matcher recall), halved inside a car; other tracks are flagged at 0.5\%, 150 or 600 tracks per camera-hour. Reviewers clear 16 flags per minute (Table~\ref{tab:params}), confirm a true flag 95\% of the time and wrongly accept a false one 1\% of the time, which sends a false lead to the field. The team can send 3 export requests and 10 preservation requests every 5 minutes.
+
+Base conditions are daytime, 10\% of cameras offline, 30\% of Tier~2 clocks wrong by up to $\pm45$\,min (80\% of cameras time-anchored), and 25\% of Tier~2 cameras keeping only 2\,h of footage. Five stress cases change one thing each: night (recall 0.90$\rightarrow$0.66, visibility $\times0.6$); 30\% offline; 60\% of clocks wrong by up to $\pm60$\,min with half anchored; 60\% of Tier~2 keeping only 1\,h; and one review per minute instead of 16. We compare six policies on the same 200 worlds per case: \textbf{P0} nearest cameras first, whole footage, review in arrival order; \textbf{P1} ask every owner in random order, review by raw score; \textbf{P2} LANTERN without negative evidence; \textbf{P3} LANTERN that trusts every clock; \textbf{P4} full LANTERN; \textbf{P5} LANTERN that wrongly treats missing footage as checked. Because the worlds are shared, we report run-by-run (paired) differences with 95\% intervals.
+
+\subsection{Planned full simulation}
+We would extend the simulator to one real city district's street graph \cite{haklay2008osm}. A synthetic camera layer gives each camera a position, view area, pixel density, owner tier, response-time distribution, retention period and clock offset. Child paths are sampled under each hypothesis, including switches (walking, then entering a car). Detection uses the probabilities measured in the component tests for each condition, so the simulator inherits real error rates rather than assumed ones. Reviewers have fixed capacity. Synthetic multi-camera data from a game engine \cite{kohl2020mta} can check the matching side of the simulator.
+
+It would use the same policies. Metrics: time to first true lead; probability the map assigns to the true location over time (containment); reviewer minutes per true lead; false leads sent to field teams; probability mass lost to overwritten footage; and calibration of the map (does a region given 30\% hold the child about 30\% of the time).
+
+\textbf{Stress tests.} Search starting at night; daylight-to-night transition mid-search; clothing change at a random time; transfer to a vehicle; 30\% of cameras offline; clock offsets up to $\pm1$\,h; first-frame stamp wrong by 12\,h; one Tier~2 owner flooding the system with low-quality clips.
+
+\subsection{People and misuse tests}
+A tabletop exercise with experienced responders using the console on simulated cases, measuring decision time and how often reviewers accept wrong leads. A red-team exercise tries to query without a case, widen scope without a second approver, search for a non-case adult, and extract crops; each attempt must be blocked and logged.
+
+%===================================================================
+\section{Results and Discussion}
+%===================================================================
+We have no real-world measurements. Sections~\ref{sec:calcA}--\ref{sec:calcF} are six calculations from the values in Table~\ref{tab:params}, which show why the design looks the way it does; a short script in our repository recomputes each number. Section~\ref{sec:simres} reports our simulation on synthetic data (Section~\ref{sec:simrun}), and Section~\ref{sec:hyp} states what we expect from real tests.
+
+\subsection{The search area grows quickly}\label{sec:calcA}
+Using straight-line reach as an upper bound, the reachable area after time $t$ is $\pi (vt)^2$. At 1.0\,m/s a walking child can be within 3.6\,km after one hour, an area of about 40.7\,km$^2$; at 30\,km/h a vehicle can be within 30\,km, about 2{,}827\,km$^2$ (Fig.~\ref{fig:area}). The street network reduces both. The vehicle case is about 70 times larger, which is why the planner ranks cameras on major roads and city exits highly under that hypothesis, and why preservation requests go out in the first minutes.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=\columnwidth, height=5.0cm, ymode=log, xlabel={Time since last sighting (min)}, ylabel={Reachable area (km$^2$)}, xmin=0, xmax=125, ymin=0.1, ymax=30000, legend pos=south east, legend style={font=\scriptsize}, tick label style={font=\scriptsize}, label style={font=\footnotesize}, grid=major]
+\addplot[thick, domain=5:120, samples=50] {pi*(0.06*x)^2};
+\addlegendentry{On foot, 1.0 m/s (E)}
+\addplot[thick, dashed, domain=5:120, samples=50] {pi*(0.5*x)^2};
+\addlegendentry{Vehicle, 30 km/h (E)}
+\end{axis}
+\end{tikzpicture}
+\caption{Upper bound on reachable area, $\pi(vt)^2$, from the estimates in Table~\ref{tab:params} (log scale).}
+\label{fig:area}
+\end{figure}
+
+\subsection{A single match means very little}\label{sec:calcB}
+With 500 cameras, 300 tracks per camera-hour and a two-hour window there are 300{,}000 tracks and, at most, one true child track. At 90\% recall and a 0.5\% false-positive rate, the matcher flags about 1{,}500 wrong tracks and 0.9 right ones, so the chance that a given flag is the child is $0.9/(0.9+1500)\approx 6\times10^{-4}$, about 6 in 10{,}000. Checking every flag takes $1500 \times 15\,\text{s} = 6.25$ reviewer-hours, while four reviewers clear about 960 per hour. This is the core reason for \eqref{eq:pos}: weighting by the map turns most of those flags into low-priority items, and the queue fits the team.
+
+\subsection{Faces are usually out of reach}\label{sec:calcC}
+For a 1920-pixel-wide sensor with a $90^\circ$ view, pixel density is $960/r$ px/m at distance $r$. The detection level (25\,px/m) holds out to 38.4\,m, recognition (125\,px/m) to 7.7\,m, and identification (250\,px/m) only to 3.8\,m \cite{iec62676}. A 1.2\,m child at 20\,m is about 58 pixels tall: detectable, not identifiable. So face matching can be a bonus cue near doorways but cannot be the plan, which supports A7.
+
+\subsection{Edge processing makes the network feasible}\label{sec:calcD}
+Streaming 2{,}000 cameras at 4\,Mbit/s to a centre needs 8{,}000\,Mbit/s. If edge agents send up 0.5\% of 300 tracks per camera-hour as 50\,kB crops, the total is 3{,}000 crops per hour, about 0.33\,Mbit/s, roughly 24{,}000 times less. The real cost moves to the owners' devices, which is why weak sites export clips instead (Section~III).
+
+\subsection{Unknown is not absent}\label{sec:calcE}
+Take three areas with probabilities A\,=\,0.5, B\,=\,0.3, C\,=\,0.2, and a camera covering A with $d=0.6$. If its footage is checked and shows nothing, \eqref{eq:neg} gives $0.2, 0.3, 0.2$, normalised to $0.29, 0.43, 0.29$: effort shifts to B. If the footage is missing and we wrongly treat it as checked, we would make the same shift with no basis and could steer teams away from where the child is. LANTERN keeps $0.5, 0.3, 0.2$ and shows A as ``not checked''.
+
+\subsection{Footage expiry changes the order}\label{sec:calcF}
+Camera X has gain 0.10, takes 20\,min to get, and is overwritten in 6\,h. Camera Y has gain 0.06, takes 30\,min, and is overwritten in 40\,min. With one request channel, asking X first means Y is lost, and we keep 0.10 of probability mass; asking Y first keeps both, 0.16. Ranking by gain alone loses 0.06. This is what the expiry term in \eqref{eq:plan} prevents.
+
+\subsection{Simulation results (synthetic data)}\label{sec:simres}
+Table~\ref{tab:sim} gives the base case. These numbers describe our made-up city, not any real one; their use is to compare policies under the same conditions.
+
+\begin{table}[t]
+\centering
+\caption{Simulation on synthetic data, base case, 200 runs (mean; 95\% interval about $\pm7$ points for found rates)}
+\label{tab:sim}
+\footnotesize
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Policy & Found & Found & False & Lost & Rev.\ min \\
+ & by 150\,min & by 60\,min & leads & sight. & per lead \\
+\midrule
+P0 nearest first & 62\% & 44\% & 2.9 & 0.12 & 125 \\
+P1 everyone, raw & 43\% & 28\% & 3.9 & 0.27 & 218 \\
+P2 no neg.\ evid. & 66\% & 46\% & 2.9 & 0.00 & 111 \\
+P3 trusts clocks & 64\% & 46\% & 2.8 & 0.00 & 115 \\
+P4 full LANTERN & 66\% & 44\% & 3.0 & 0.00 & 114 \\
+P5 missing = checked & 66\% & 44\% & 2.9 & 0.00 & 111 \\
+\bottomrule
+\end{tabular}
+
+\vspace{2pt}\raggedright\scriptsize Lost sight.: sightings that would have been flagged but were overwritten before anyone got the footage, per run. Rev.\ min per lead: all reviews before the first true lead or the end, at 15\,s each, divided by leads found. In 17\% of base runs the child never passed a camera that would flag her, so no policy can exceed 83\%.
+\end{table}
+
+\textbf{What the simulation supports.} (i) Targeting matters most against an untargeted search: P4 found the child in 22.5$\pm$6.3 more runs per hundred than P1 in the base case, and 14 to 25.5 more in every stress case; P1 also sent 0.9$\pm$0.4 more false leads and spent almost twice the reviewer time per true lead. (ii) Against a sensible nearest-first search the gain is small while reviewers have spare capacity (+4.0$\pm$4.4 points, not clearly different from zero), but it becomes large when review is the bottleneck: with one review per minute, P4 found the child in 66\% of runs against 29\% for P0 (+36.5$\pm$6.7), and in 44\% against 14\% within 60\,min. This is the queue argument of Section~\ref{sec:calcB}. (iii) Preservation requests work: with short retention, P0 lost 0.58 flaggable sightings per run to overwriting and P4 lost 0.11 (difference 0.47$\pm$0.12), and P4 found the child in 6.5$\pm$4.6 more runs per hundred. (iv) Clock modelling helped only when clocks were badly wrong: +4.0$\pm$2.7 points over P3 in that case, +1.5$\pm$2.6 in the base case. (v) At night every policy dropped sharply (P4 66\%$\rightarrow$39\%), partly because the child passed a flaggable camera in only 63\% of night runs.
+
+\textbf{What it does not support.} Negative evidence raised the map's mass within 500\,m of the child at minute 90 only from 8.0\% to 8.7\% (+0.008$\pm$0.003) and did not change the found rate. Treating missing footage as checked (P5) caused no measurable harm, even with 30\% offline; its map was very slightly \emph{more} concentrated. The likely reason is that each camera sees one 100\,m cell of a 41\,km$^2$ map, so any single update moves little probability. We keep both rules, because the worked example in Section~\ref{sec:calcE} still holds where one camera covers a large share of the likely area, such as a station exit, but our simulation does not yet show that they matter. All code and per-run outputs are in the repository.
+
+\subsection{Expected results as testable hypotheses}\label{sec:hyp}
+We kept these as tests for real data; the simulation status is noted after each.
+\begin{itemize}
+\item \textbf{H1.} P4 needs fewer reviewer minutes per true lead than P1, because \eqref{eq:pos} moves likely false flags down the queue. \emph{Falsified if} P1 is within the simulation's error bars. \emph{Synthetic simulation:} supported (114 vs.\ 218 reviewer-minutes per lead).
+\item \textbf{H2.} Without negative evidence (P2), containment of the true location is lower after the first hour. \emph{Falsified if} no difference appears across hypotheses. \emph{Synthetic simulation:} only a small difference (8.0\% vs.\ 8.7\%).
+\item \textbf{H3.} Clock modelling (P4 vs.\ P3) matters when offsets exceed typical travel times between neighbouring cameras, and not otherwise. This tells owners when time sync is worth fixing. \emph{Synthetic simulation:} consistent (+4 points only with bad clocks).
+\item \textbf{H4.} At night, an RGB-trained matcher's false-positive rate per camera-hour rises; IR-calibrated likelihoods and colour-free cues reduce the gap but do not close it. We expect to report the remaining gap honestly rather than claim parity.
+\item \textbf{H5.} With 30\% of cameras offline, the map stays calibrated (no over-confidence), because missing footage makes no update. \emph{Falsified if} regions shown at 30\% contain the child far less often. \emph{Synthetic simulation:} the predicted harm from treating missing footage as checked did not appear; a denser test is needed.
+\item \textbf{H6.} The red-team tests are blocked and logged in every case; any pass is a design failure, not a statistic.
+\end{itemize}
+
+\subsection{Trade-offs and limitations}
+\textbf{Speed versus privacy.} Edge processing and case scoping take setup: owners must join and install agents before an emergency. A city without that groundwork falls back to slower clip exports. We accept this, because the alternative is a central archive of everyone's movements.
+
+\textbf{Recall versus reviewer load.} Lower thresholds catch more true sightings and bury reviewers. The queue cap makes this explicit; the right operating point is a measured result, not a guess.
+
+\textbf{Hypothesis weights are human judgement.} The system can be wrong because the investigator's weights are wrong. We show the weights and their effect on the map, and we recommend never setting any hypothesis to zero.
+
+\textbf{What we cannot see.} Indoor private spaces, vehicles with tinted windows, and areas without cameras. The map keeps probability there instead of pretending it is empty, and field teams cover it.
+
+\textbf{Data and transfer.} The child gap, the simulator's fidelity and laws all vary by city. Our numbers are estimates until the tests in Section~\ref{sec:setup} replace them.
+
+%===================================================================
+\section{Conclusion}
+%===================================================================
+LANTERN treats a missing-child search as what it is in practice: a race against a growing search area with partial, slow, time-limited and imperfect video. Its main ideas are simple enough for any responder to check: keep a probability of where the child could be; update it with what was seen and what was checked and not seen; never treat unchecked footage as a negative; do not trust any clock until it is checked; save footage before it is overwritten; keep video with its owners; and let people make every decision. We stated our assumptions, refused the convenient ones, showed by calculation why a recognition-only pipeline would bury responders in false alerts, and gave a test plan whose results could prove us wrong. A first simulation on synthetic data supports the planner, the review queue and preservation requests, and does not yet show that negative evidence or the missing-footage rule matter; we report both. The next step is to move the simulator onto a real street graph with measured detection rates, because that needs no child data and tests the choices that matter most.
+
+\textbf{Use of AI tools.} The team used Claude, an AI assistant made by Anthropic, as a helper to draft and organise text, run and check the calculations in Section~V, write the simulation code, search for and check references, and typeset the figures. \FILL{Team: confirm or edit this sentence so it is true: All members reviewed and edited this report and can explain every part of it.}
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

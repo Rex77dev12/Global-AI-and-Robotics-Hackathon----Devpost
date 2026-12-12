@@ -1,0 +1,8 @@
+report/*.aux
+report/*.bbl
+report/*.blg
+report/*.log
+report/*.out
+report/main.pdf
+sim/quick_results.*
+sim/__pycache__/
